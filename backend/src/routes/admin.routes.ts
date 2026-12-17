@@ -1,0 +1,362 @@
+import { Router } from 'express';
+import multer from 'multer';
+import { z } from 'zod';
+import { env } from '../config/env.js';
+import { supabaseAdmin } from '../lib/supabaseAdmin.js';
+import { requireAuth } from '../middleware/auth.js';
+import { requireRole } from '../middleware/requireRole.js';
+import { DEFAULT_GEMINI_SYSTEM_PROMPT } from '../schemas/report.schema.js';
+import { logActivity } from '../services/audit.service.js';
+import { BUCKETS, getSignedUrl, uploadPrivateFile } from '../services/storage.service.js';
+
+export const adminRouter = Router();
+adminRouter.use(requireAuth, requireRole('admin'));
+
+const logoUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.mimetype)) {
+      cb(new Error('El logo debe ser PNG, JPG o WEBP.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+// --- USUARIOS ---
+adminRouter.get('/users', async (_req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('usuarios')
+      .select('id, email, nombre_completo, rol, activo, created_at')
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    res.json({ users: data || [] });
+  } catch {
+    res.status(500).json({ error: 'No se pudieron cargar los usuarios.' });
+  }
+});
+
+adminRouter.post('/users', async (req, res) => {
+  try {
+    const body = z
+      .object({
+        email: z.string().trim().email('Correo inválido'),
+        nombre_completo: z.string().trim().min(2, 'Nombre obligatorio'),
+        rol: z.enum(['tecnico', 'encargado', 'admin']),
+        mode: z.enum(['invite', 'password']).default('invite'),
+        password: z.string().min(8, 'La contraseña debe tener mínimo 8 caracteres').optional(),
+      })
+      .parse(req.body);
+
+    let userId: string | undefined;
+
+    if (body.mode === 'password') {
+      if (!body.password) {
+        res.status(400).json({ error: 'Ingresa una contraseña de al menos 8 caracteres.' });
+        return;
+      }
+      const { data, error } = await supabaseAdmin.auth.admin.createUser({
+        email: body.email,
+        password: body.password,
+        email_confirm: true,
+        user_metadata: { nombre_completo: body.nombre_completo },
+      });
+      if (error || !data.user) {
+        res.status(400).json({ error: error?.message || 'No se pudo crear el usuario.' });
+        return;
+      }
+      userId = data.user.id;
+    } else {
+      const { data, error } = await supabaseAdmin.auth.admin.inviteUserByEmail(body.email, {
+        redirectTo: `${env.FRONTEND_URL}/restablecer-contrasena`,
+        data: { nombre_completo: body.nombre_completo },
+      });
+      if (error || !data.user) {
+        res.status(400).json({ error: error?.message || 'No se pudo enviar la invitación.' });
+        return;
+      }
+      userId = data.user.id;
+    }
+
+    const { data: profile, error: profErr } = await supabaseAdmin
+      .from('usuarios')
+      .upsert({
+        id: userId,
+        email: body.email,
+        nombre_completo: body.nombre_completo,
+        rol: body.rol,
+        activo: true,
+      })
+      .select('*')
+      .single();
+
+    if (profErr) throw profErr;
+
+    await logActivity({
+      usuarioId: req.user!.id,
+      accion: 'admin_usuario',
+      detalle: { accion: body.mode, target_email: body.email, rol: body.rol },
+    });
+
+    res.status(201).json({ user: profile });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues[0]?.message || 'Datos de usuario inválidos.' });
+      return;
+    }
+    res.status(500).json({ error: 'No se pudo crear o invitar al usuario.' });
+  }
+});
+
+adminRouter.patch('/users/:id', async (req, res) => {
+  try {
+    const body = z
+      .object({
+        nombre_completo: z.string().trim().min(2).optional(),
+        rol: z.enum(['tecnico', 'encargado', 'admin']).optional(),
+        activo: z.boolean().optional(),
+      })
+      .parse(req.body);
+
+    if (req.params.id === req.user!.id && body.activo === false) {
+      res.status(400).json({ error: 'No puedes desactivar tu propia cuenta.' });
+      return;
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from('usuarios')
+      .update(body)
+      .eq('id', req.params.id)
+      .select('*')
+      .single();
+
+    if (error || !data) throw error;
+
+    await logActivity({
+      usuarioId: req.user!.id,
+      accion: 'admin_usuario',
+      detalle: { target_id: req.params.id, cambios: body },
+    });
+
+    res.json({ user: data });
+  } catch {
+    res.status(400).json({ error: 'No se pudo actualizar el usuario.' });
+  }
+});
+
+// --- CLIENTES ---
+adminRouter.get('/clients', async (_req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('clientes')
+      .select('*')
+      .order('nombre', { ascending: true });
+    if (error) throw error;
+    res.json({ clients: data || [] });
+  } catch {
+    res.status(500).json({ error: 'No se pudieron cargar los clientes.' });
+  }
+});
+
+adminRouter.patch('/clients/:id', async (req, res) => {
+  try {
+    const body = z
+      .object({
+        nombre: z.string().trim().min(2).optional(),
+        contacto: z.string().trim().nullable().optional(),
+        correo: z.string().trim().nullable().optional(),
+        telefono: z.string().trim().nullable().optional(),
+        activo: z.boolean().optional(),
+      })
+      .parse(req.body);
+
+    const { data, error } = await supabaseAdmin
+      .from('clientes')
+      .update(body)
+      .eq('id', req.params.id)
+      .select('*')
+      .single();
+    if (error || !data) throw error;
+
+    await logActivity({
+      usuarioId: req.user!.id,
+      accion: 'admin_cliente',
+      detalle: { client_id: req.params.id },
+    });
+
+    res.json({ client: data });
+  } catch {
+    res.status(400).json({ error: 'No se pudo actualizar el cliente.' });
+  }
+});
+
+// --- CONFIGURACIÓN (MEMBRETE Y PROMPT GEMINI) ---
+adminRouter.get('/config', async (_req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('configuracion')
+      .select('*')
+      .eq('id', 1)
+      .single();
+    if (error || !data) throw error;
+
+    let logoUrl = '/assets/logo.png';
+    if (data.logo_storage_path) {
+      try {
+        logoUrl = await getSignedUrl(BUCKETS.BRAND, data.logo_storage_path, 3600);
+      } catch {
+        logoUrl = '/assets/logo.png';
+      }
+    }
+
+    res.json({
+      config: { ...data, logo_url: logoUrl },
+      defaultPrompt: DEFAULT_GEMINI_SYSTEM_PROMPT,
+    });
+  } catch {
+    res.status(500).json({ error: 'No se pudo cargar la configuración.' });
+  }
+});
+
+adminRouter.patch('/config', async (req, res) => {
+  try {
+    const body = z
+      .object({
+        nombre_empresa: z.string().trim().min(1).optional(),
+        color_primario: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'Color HEX inválido').optional(),
+        color_secundario: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'Color HEX inválido').optional(),
+        fuente: z.string().trim().min(1).optional(),
+        pie_direccion: z.string().trim().min(1).optional(),
+        pie_telefono: z.string().trim().min(1).optional(),
+        pie_correo: z.string().trim().min(1).optional(),
+        pie_web: z.string().trim().min(1).optional(),
+        plantilla_html_custom: z.string().nullable().optional(),
+        gemini_system_prompt: z.string().trim().min(20).optional(),
+      })
+      .parse(req.body);
+
+    const { data, error } = await supabaseAdmin
+      .from('configuracion')
+      .update({ ...body, updated_by: req.user!.id })
+      .eq('id', 1)
+      .select('*')
+      .single();
+
+    if (error || !data) throw error;
+
+    await logActivity({
+      usuarioId: req.user!.id,
+      accion: 'admin_config',
+      detalle: { campos: Object.keys(body) },
+    });
+
+    res.json({ config: data });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues[0]?.message || 'Revisa los valores de configuración.' });
+      return;
+    }
+    res.status(500).json({ error: 'No se pudo guardar la configuración.' });
+  }
+});
+
+adminRouter.post('/config/reset-prompt', async (req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('configuracion')
+      .update({
+        gemini_system_prompt: DEFAULT_GEMINI_SYSTEM_PROMPT,
+        updated_by: req.user!.id,
+      })
+      .eq('id', 1)
+      .select('*')
+      .single();
+    if (error || !data) throw error;
+
+    await logActivity({
+      usuarioId: req.user!.id,
+      accion: 'admin_config',
+      detalle: { reset_prompt: true },
+    });
+
+    res.json({ config: data });
+  } catch {
+    res.status(500).json({ error: 'No se pudo restaurar el prompt por defecto.' });
+  }
+});
+
+adminRouter.post(
+  '/config/logo',
+  (req, res, next) => {
+    logoUpload.single('logo')(req, res, (err) => {
+      if (err) {
+        res.status(400).json({ error: err.message || 'Logo inválido.' });
+        return;
+      }
+      next();
+    });
+  },
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'Selecciona un archivo de imagen para el logo.' });
+        return;
+      }
+
+      const ext =
+        req.file.mimetype === 'image/webp'
+          ? 'webp'
+          : req.file.mimetype === 'image/jpeg'
+            ? 'jpg'
+            : 'png';
+      const storagePath = `logo/corporate_logo.${ext}`;
+
+      await uploadPrivateFile({
+        bucket: BUCKETS.BRAND,
+        path: storagePath,
+        buffer: req.file.buffer,
+        contentType: req.file.mimetype,
+        upsert: true,
+      });
+
+      const { data, error } = await supabaseAdmin
+        .from('configuracion')
+        .update({ logo_storage_path: storagePath, updated_by: req.user!.id })
+        .eq('id', 1)
+        .select('*')
+        .single();
+
+      if (error || !data) throw error;
+
+      const logoUrl = await getSignedUrl(BUCKETS.BRAND, storagePath, 3600);
+      await logActivity({
+        usuarioId: req.user!.id,
+        accion: 'admin_config',
+        detalle: { logo_actualizado: true },
+      });
+
+      res.json({ config: { ...data, logo_url: logoUrl } });
+    } catch {
+      res.status(500).json({ error: 'No se pudo subir el nuevo logo.' });
+    }
+  }
+);
+
+// --- REGISTRO DE ACTIVIDAD ---
+adminRouter.get('/activity', async (_req, res) => {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('registro_actividad')
+      .select(
+        'id, informe_id, usuario_id, accion, detalle, created_at, usuario:usuarios(nombre_completo, email)'
+      )
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw error;
+    res.json({ activity: data || [] });
+  } catch {
+    res.status(500).json({ error: 'No se pudo cargar el registro de actividad.' });
+  }
+});
