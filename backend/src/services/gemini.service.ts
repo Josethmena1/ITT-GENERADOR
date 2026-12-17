@@ -46,18 +46,31 @@ export interface ReportGenerationInput {
   systemPrompt?: string | null;
 }
 
-function isRateLimitError(err: unknown): boolean {
+function isTransientCapacityError(err: unknown): { is429: boolean; is503: boolean } {
   const e = err as { status?: number; statusCode?: number; message?: string };
   const status = e?.status ?? e?.statusCode;
   const msg = String(e?.message || '');
-  return status === 429 || /\b(429|RESOURCE_EXHAUSTED|quota)\b/i.test(msg);
+  return {
+    is429: status === 429 || /\b(429|RESOURCE_EXHAUSTED|quota)\b/i.test(msg),
+    is503: status === 503 || /\b(503|UNAVAILABLE|high demand)\b/i.test(msg),
+  };
 }
 
 function isAuthOrModelError(err: unknown): AppServiceError | null {
   const e = err as { status?: number; statusCode?: number; message?: string };
   const status = e?.status ?? e?.statusCode;
   const msg = String(e?.message || '');
-  if (status === 400 || status === 403 || /\b(400|403|API_KEY_INVALID|PERMISSION_DENIED)\b/i.test(msg)) {
+  if (/Unable to process input image/i.test(msg)) {
+    return new AppServiceError(
+      'Una de las imágenes adjuntas no pudo ser procesada. Prueba reemplazándola por otra foto en JPG o PNG.',
+      400
+    );
+  }
+  if (
+    status === 403 ||
+    /\b(403|API_KEY_INVALID|PERMISSION_DENIED)\b/i.test(msg) ||
+    (status === 400 && /API key/i.test(msg))
+  ) {
     return new AppServiceError(
       'El servicio de redacción automática no está disponible por configuración. Contacta al administrador.',
       503
@@ -111,15 +124,18 @@ async function callGeminiWithRetry<T>(
         );
       }
 
-      if (isRateLimitError(err)) {
+      const transient = isTransientCapacityError(err);
+      if (transient.is429 || transient.is503) {
         if (!rateLimitRetried) {
           rateLimitRetried = true;
           await sleep(4000);
           continue;
         }
         throw new AppServiceError(
-          'Hay muchas solicitudes en este momento, intenta de nuevo en un minuto.',
-          429
+          transient.is503
+            ? 'El servicio de redacción tiene alta demanda temporal. Tus datos están guardados; intenta de nuevo en unos segundos.'
+            : 'Hay muchas solicitudes en este momento, intenta de nuevo en un minuto.',
+          transient.is503 ? 503 : 429
         );
       }
 

@@ -1,5 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { z } from 'zod';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const geminiEnvSchema = z.object({
   GEMINI_API_KEY: z
@@ -32,24 +37,32 @@ const THINKING_MAP = {
   HIGH: ThinkingLevel.HIGH,
 };
 
-// PNG válido de 2x2 píxeles (azul corporativo) para prueba multimodal sin dependencias externas
-const TEST_IMAGE_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNkYPhfz8DAwMAAABQABwE4b5s9AAAAAElFTkSuQmCC';
-
 function diagnoseGeminiError(err) {
   const status = err?.status ?? err?.statusCode ?? err?.response?.status;
   const message = String(err?.message || err || 'Error desconocido');
 
   console.error('\n❌ Error al conectar con Gemini:');
-  if (status === 400 || status === 403 || /\b(400|403|API_KEY_INVALID|PERMISSION_DENIED)\b/i.test(message)) {
+  if (/Unable to process input image/i.test(message)) {
+    console.error('  Diagnóstico [400]: La imagen enviada no pudo ser procesada (formato o dimensiones demasiado pequeñas).');
+  } else if (
+    status === 403 ||
+    /\b(403|API_KEY_INVALID|PERMISSION_DENIED)\b/i.test(message) ||
+    (status === 400 && /API key/i.test(message))
+  ) {
     console.error('  Diagnóstico [400/403]: Clave de API inválida, expirada o API Generative Language restringida.');
     console.error('  Acción: Verifica tu GEMINI_API_KEY en Google AI Studio (sin restricciones incompatibles).');
+  } else if (status === 400) {
+    console.error('  Diagnóstico [400]: Solicitud inválida enviada al modelo.');
+    console.error(`  Detalle seguro: ${message.slice(0, 240)}`);
   } else if (status === 404 || /\b(404|NOT_FOUND)\b/i.test(message)) {
     console.error(`  Diagnóstico [404]: El modelo "${GEMINI_MODEL}" no está disponible para tu clave o región.`);
     console.error('  Acción: Prueba cambiando GEMINI_MODEL=gemini-3.8-flash en backend/.env.');
   } else if (status === 429 || /\b(429|RESOURCE_EXHAUSTED|quota)\b/i.test(message)) {
     console.error('  Diagnóstico [429]: Cuota excedida o límite de solicitudes por minuto alcanzado.');
     console.error('  Acción: Espera un minuto y vuelve a intentarlo, o revisa tu cuota en Google AI Studio.');
+  } else if (status === 503 || /\b(503|UNAVAILABLE|high demand)\b/i.test(message)) {
+    console.error('  Diagnóstico [503]: El modelo presenta alta demanda temporal en Google AI Studio.');
+    console.error('  Acción: Reintenta en unos segundos o prueba temporalmente GEMINI_MODEL=gemini-3.8-flash.');
   } else if (err?.name === 'AbortError' || /abort|timeout/i.test(message)) {
     console.error(`  Diagnóstico [Timeout]: La solicitud superó los ${GEMINI_TIMEOUT_MS} ms configurados.`);
   } else {
@@ -82,7 +95,10 @@ async function runTests() {
     clearTimeout(textTimer);
   }
 
-  // 2. Prueba multimodal (texto + imagen inline)
+  // 2. Prueba multimodal (usando src/assets/logo.png real)
+  const logoPath = path.resolve(__dirname, '../src/assets/logo.png');
+  const testImageBase64 = fs.readFileSync(logoPath).toString('base64');
+
   const imgController = new AbortController();
   const imgTimer = setTimeout(() => imgController.abort(), GEMINI_TIMEOUT_MS);
   try {
@@ -92,11 +108,11 @@ async function runTests() {
         {
           role: 'user',
           parts: [
-            { text: 'Describe brevemente en español qué ves en esta imagen de prueba (color y formato).' },
+            { text: 'Describe brevemente en español qué ves en esta imagen de prueba (texto, colores y símbolo).' },
             {
               inlineData: {
                 mimeType: 'image/png',
-                data: TEST_IMAGE_BASE64,
+                data: testImageBase64,
               },
             },
           ],
