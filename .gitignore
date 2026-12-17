@@ -14,6 +14,7 @@ frontend/.env
 dist/
 build/
 .vite/
+*.tsbuildinfo
 
 # Logs & OS
 *.log

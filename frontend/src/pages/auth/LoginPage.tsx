@@ -125,14 +125,14 @@ export function LoginPage() {
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs space-y-5">
-          {!isSupabaseConfigured && (
+          {!isSupabaseConfigured ? (
             <FeedbackBanner
-              type="error"
-              message="Falta configurar VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY en frontend/.env."
+              type="info"
+              message="Configura VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY en frontend/.env para iniciar sesión."
             />
+          ) : (
+            authError && <FeedbackBanner type="error" message={authError} />
           )}
-
-          {authError && <FeedbackBanner type="error" message={authError} />}
           {message && (
             <FeedbackBanner
               type={message.type}
