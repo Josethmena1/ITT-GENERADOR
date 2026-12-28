@@ -3,6 +3,7 @@ export type UserRole = 'tecnico' | 'encargado' | 'admin';
 export interface UserProfile {
   id: string;
   email: string;
+  username?: string | null;
   nombre_completo: string;
   rol: UserRole;
   activo: boolean;

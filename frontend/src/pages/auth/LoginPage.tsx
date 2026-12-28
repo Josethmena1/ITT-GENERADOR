@@ -4,10 +4,12 @@ import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../context/AuthContext';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
+const API_URL = (import.meta.env.VITE_API_URL as string | undefined) || 'http://localhost:3001';
+
 export function LoginPage() {
   const { branding, needsMfa, refreshProfile, error: authError } = useAuth();
   const [mode, setMode] = useState<'login' | 'recover'>('login');
-  const [email, setEmail] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [mfaCode, setMfaCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -21,48 +23,93 @@ export function LoginPage() {
     setSubmitting(true);
     setMessage(null);
 
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
+    try {
+      const response = await fetch(`${API_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          password,
+        }),
+      });
 
-    setSubmitting(false);
-    if (error) {
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.session?.access_token) {
+        setMessage({
+          type: 'error',
+          text:
+            payload?.error ||
+            'Usuario o contraseña incorrectos. Verifica tus datos e intenta nuevamente.',
+        });
+        setSubmitting(false);
+        return;
+      }
+
+      const { error } = await supabase.auth.setSession({
+        access_token: payload.session.access_token,
+        refresh_token: payload.session.refresh_token,
+      });
+
+      if (error) {
+        setMessage({
+          type: 'error',
+          text: 'No se pudo iniciar la sesión en el navegador. Intenta de nuevo.',
+        });
+        setSubmitting(false);
+        return;
+      }
+
+      await refreshProfile();
+    } catch {
       setMessage({
         type: 'error',
-        text: 'Correo o contraseña incorrectos. Verifica tus datos e intenta nuevamente.',
+        text: 'No pudimos comunicarnos con el servidor. Verifica tu conexión e intenta nuevamente.',
       });
-      return;
+    } finally {
+      setSubmitting(false);
     }
-    await refreshProfile();
   };
 
   const handleRecover = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase) return;
-    if (!email.trim()) {
-      setMessage({ type: 'error', text: 'Ingresa tu correo para enviarte las instrucciones.' });
+    if (!identifier.trim()) {
+      setMessage({ type: 'error', text: 'Ingresa tu correo electrónico o usuario.' });
       return;
     }
     setSubmitting(true);
     setMessage(null);
 
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: `${window.location.origin}/restablecer-contrasena`,
-    });
+    try {
+      const response = await fetch(`${API_URL}/api/auth/recover`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: identifier.trim() }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setMessage({
+          type: 'error',
+          text:
+            payload?.error ||
+            'No pudimos enviar el correo de recuperación en este momento. Intenta en unos minutos.',
+        });
+        return;
+      }
 
-    setSubmitting(false);
-    if (error) {
+      setMessage({
+        type: 'success',
+        text:
+          payload?.message ||
+          'Si tu cuenta está registrada, recibirás un enlace en tu correo para restablecer tu contraseña.',
+      });
+    } catch {
       setMessage({
         type: 'error',
-        text: 'No pudimos enviar el correo de recuperación en este momento. Intenta en unos minutos.',
+        text: 'No pudimos comunicarnos con el servidor. Intenta en unos minutos.',
       });
-      return;
+    } finally {
+      setSubmitting(false);
     }
-    setMessage({
-      type: 'success',
-      text: 'Si tu correo está registrado, recibirás un enlace para restablecer tu contraseña.',
-    });
   };
 
   const handleVerifyMfa = async (e: React.FormEvent) => {
@@ -133,6 +180,7 @@ export function LoginPage() {
           ) : (
             authError && <FeedbackBanner type="error" message={authError} />
           )}
+
           {message && (
             <FeedbackBanner
               type={message.type}
@@ -179,15 +227,15 @@ export function LoginPage() {
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  Correo electrónico
+                  Correo electrónico o usuario
                 </label>
                 <input
-                  type="email"
+                  type="text"
                   required
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="nombre@ittingenieria.com"
+                  autoComplete="username"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="correo@ittingenieria.com o usuario"
                   className="w-full rounded-xl border border-slate-300 px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
                 />
               </div>
@@ -232,19 +280,19 @@ export function LoginPage() {
             <form onSubmit={handleRecover} className="space-y-4">
               <h2 className="text-lg font-semibold text-slate-900">Recuperar contraseña</h2>
               <p className="text-sm text-slate-600">
-                Te enviaremos un enlace seguro a tu correo para definir una nueva contraseña.
+                Te enviaremos un enlace seguro a tu correo registrado para definir una nueva contraseña.
               </p>
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1.5">
-                  Correo electrónico
+                  Correo electrónico o usuario
                 </label>
                 <input
-                  type="email"
+                  type="text"
                   required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="nombre@ittingenieria.com"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="correo@ittingenieria.com o usuario"
                   className="w-full rounded-xl border border-slate-300 px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/20 focus:border-[#1E3A5F]"
                 />
               </div>

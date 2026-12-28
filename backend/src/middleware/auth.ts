@@ -6,6 +6,7 @@ export type UserRole = 'tecnico' | 'encargado' | 'admin';
 export interface AuthenticatedUser {
   id: string;
   email: string;
+  username?: string | null;
   nombre_completo: string;
   rol: UserRole;
   activo: boolean;
@@ -52,7 +53,7 @@ export async function requireAuth(
 
     const { data: usuario, error: profileError } = await supabaseAdmin
       .from('usuarios')
-      .select('id, email, nombre_completo, rol, activo')
+      .select('id, email, username, nombre_completo, rol, activo')
       .eq('id', authData.user.id)
       .single();
 

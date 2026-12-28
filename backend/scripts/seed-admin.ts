@@ -20,6 +20,7 @@ function getArg(name: string): string | undefined {
 }
 
 const email = getArg('email') || process.env.ADMIN_EMAIL;
+const username = (getArg('username') || process.env.ADMIN_USERNAME)?.trim().toLowerCase() || null;
 const password = getArg('password') || process.env.ADMIN_PASSWORD;
 const nombreCompleto = getArg('name') || process.env.ADMIN_NAME || 'Administrador ITT';
 
@@ -53,6 +54,7 @@ async function main() {
   const { error: profileError } = await supabase.from('usuarios').upsert({
     id: created.user.id,
     email,
+    username,
     nombre_completo: nombreCompleto,
     rol: 'admin',
     activo: true,

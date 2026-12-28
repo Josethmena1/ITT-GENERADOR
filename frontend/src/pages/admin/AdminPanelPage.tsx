@@ -51,6 +51,7 @@ export function AdminPanelPage() {
   // Usuarios
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserUsername, setNewUserUsername] = useState('');
   const [newUserName, setNewUserName] = useState('');
   const [newUserRole, setNewUserRole] = useState<UserRole>('tecnico');
   const [newUserMode, setNewUserMode] = useState<'invite' | 'password'>('password');
@@ -103,6 +104,7 @@ export function AdminPanelPage() {
         method: 'POST',
         body: JSON.stringify({
           email: newUserEmail.trim(),
+          username: newUserUsername.trim() || undefined,
           nombre_completo: newUserName.trim(),
           rol: newUserRole,
           mode: newUserMode,
@@ -111,6 +113,7 @@ export function AdminPanelPage() {
       });
       setUsers((prev) => [res.user, ...prev]);
       setNewUserEmail('');
+      setNewUserUsername('');
       setNewUserName('');
       setNewUserPassword('');
       setFeedback({
@@ -319,6 +322,13 @@ export function AdminPanelPage() {
                       placeholder="correo@ittingenieria.com"
                       className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                     />
+                    <input
+                      type="text"
+                      value={newUserUsername}
+                      onChange={(e) => setNewUserUsername(e.target.value)}
+                      placeholder="Usuario (opcional, ej. jcastillo)"
+                      className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                    />
                     <select
                       value={newUserRole}
                       onChange={(e) => setNewUserRole(e.target.value as UserRole)}
@@ -368,9 +378,25 @@ export function AdminPanelPage() {
                     >
                       <div>
                         <p className="font-semibold text-slate-900 text-sm">{u.nombre_completo}</p>
-                        <p className="text-xs text-slate-500">{u.email}</p>
+                        <p className="text-xs text-slate-500">
+                          {u.email}
+                          {u.username ? ` · usuario: ${u.username}` : ''}
+                        </p>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          defaultValue={u.username || ''}
+                          placeholder="usuario"
+                          onBlur={(e) => {
+                            const val = e.target.value.trim().toLowerCase();
+                            if (val !== (u.username || '')) {
+                              handleUpdateUser(u.id, { username: val || null });
+                            }
+                          }}
+                          className="w-32 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+                          title="Nombre de usuario para iniciar sesión"
+                        />
                         <select
                           value={u.rol}
                           onChange={(e) =>

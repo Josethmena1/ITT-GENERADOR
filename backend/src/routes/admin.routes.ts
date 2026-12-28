@@ -24,12 +24,21 @@ const logoUpload = multer({
   },
 });
 
+const usernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(
+    /^[a-z0-9._-]{3,30}$/,
+    'El usuario debe tener entre 3 y 30 caracteres (letras, números, punto, guion o guion bajo).'
+  );
+
 // --- USUARIOS ---
 adminRouter.get('/users', async (_req, res) => {
   try {
     const { data, error } = await supabaseAdmin
       .from('usuarios')
-      .select('id, email, nombre_completo, rol, activo, created_at')
+      .select('id, email, username, nombre_completo, rol, activo, created_at')
       .order('created_at', { ascending: false });
     if (error) throw error;
     res.json({ users: data || [] });
@@ -43,12 +52,27 @@ adminRouter.post('/users', async (req, res) => {
     const body = z
       .object({
         email: z.string().trim().email('Correo inválido'),
+        username: usernameSchema.optional().or(z.literal('')),
         nombre_completo: z.string().trim().min(2, 'Nombre obligatorio'),
         rol: z.enum(['tecnico', 'encargado', 'admin']),
         mode: z.enum(['invite', 'password']).default('invite'),
         password: z.string().min(8, 'La contraseña debe tener mínimo 8 caracteres').optional(),
       })
       .parse(req.body);
+
+    const normalizedUsername = body.username ? body.username.toLowerCase() : null;
+    if (normalizedUsername) {
+      const { data: existingUsername } = await supabaseAdmin
+        .from('usuarios')
+        .select('id')
+        .ilike('username', normalizedUsername)
+        .maybeSingle();
+
+      if (existingUsername) {
+        res.status(400).json({ error: 'Ese nombre de usuario ya está en uso.' });
+        return;
+      }
+    }
 
     let userId: string | undefined;
 
@@ -85,11 +109,12 @@ adminRouter.post('/users', async (req, res) => {
       .upsert({
         id: userId,
         email: body.email,
+        username: normalizedUsername,
         nombre_completo: body.nombre_completo,
         rol: body.rol,
         activo: true,
       })
-      .select('*')
+      .select('id, email, username, nombre_completo, rol, activo, created_at')
       .single();
 
     if (profErr) throw profErr;
@@ -97,7 +122,7 @@ adminRouter.post('/users', async (req, res) => {
     await logActivity({
       usuarioId: req.user!.id,
       accion: 'admin_usuario',
-      detalle: { accion: body.mode, target_email: body.email, rol: body.rol },
+      detalle: { accion: body.mode, target_email: body.email, username: normalizedUsername, rol: body.rol },
     });
 
     res.status(201).json({ user: profile });
@@ -115,6 +140,7 @@ adminRouter.patch('/users/:id', async (req, res) => {
     const body = z
       .object({
         nombre_completo: z.string().trim().min(2).optional(),
+        username: usernameSchema.nullable().optional().or(z.literal('')),
         rol: z.enum(['tecnico', 'encargado', 'admin']).optional(),
         activo: z.boolean().optional(),
       })
@@ -125,11 +151,30 @@ adminRouter.patch('/users/:id', async (req, res) => {
       return;
     }
 
+    const updatePayload: Record<string, unknown> = { ...body };
+    if (body.username !== undefined) {
+      const normalized = body.username ? body.username.toLowerCase() : null;
+      if (normalized) {
+        const { data: conflict } = await supabaseAdmin
+          .from('usuarios')
+          .select('id')
+          .ilike('username', normalized)
+          .neq('id', req.params.id)
+          .maybeSingle();
+
+        if (conflict) {
+          res.status(400).json({ error: 'Ese nombre de usuario ya está en uso.' });
+          return;
+        }
+      }
+      updatePayload.username = normalized;
+    }
+
     const { data, error } = await supabaseAdmin
       .from('usuarios')
-      .update(body)
+      .update(updatePayload)
       .eq('id', req.params.id)
-      .select('*')
+      .select('id, email, username, nombre_completo, rol, activo, created_at')
       .single();
 
     if (error || !data) throw error;
@@ -137,11 +182,15 @@ adminRouter.patch('/users/:id', async (req, res) => {
     await logActivity({
       usuarioId: req.user!.id,
       accion: 'admin_usuario',
-      detalle: { target_id: req.params.id, cambios: body },
+      detalle: { target_id: req.params.id, cambios: updatePayload },
     });
 
     res.json({ user: data });
-  } catch {
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues[0]?.message || 'Datos inválidos.' });
+      return;
+    }
     res.status(400).json({ error: 'No se pudo actualizar el usuario.' });
   }
 });
