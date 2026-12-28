@@ -16,7 +16,7 @@ import { PdfPreviewModal } from '../../components/reports/PdfPreviewModal';
 import { CalmLoader } from '../../components/ui/CalmLoader';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../context/AuthContext';
-import { apiFetch } from '../../lib/api';
+import { apiFetch, apiFetchBlob } from '../../lib/api';
 import type {
   GeneratedReportContent,
   ReportImage,
@@ -41,7 +41,8 @@ export function EditReportPage() {
   const [loading, setLoading] = useState(true);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [regeneratingSection, setRegeneratingSection] = useState<string | null>(null);
-  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [previewPdfUrl, setPreviewPdfUrl] = useState<string | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [confirmFinalize, setConfirmFinalize] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success' | 'info'; text: string } | null>(
@@ -183,9 +184,21 @@ export function EditReportPage() {
     }));
   };
 
+  useEffect(() => {
+    return () => {
+      if (previewPdfUrl) URL.revokeObjectURL(previewPdfUrl);
+    };
+  }, [previewPdfUrl]);
+
+  const handleClosePreview = () => {
+    if (previewPdfUrl) URL.revokeObjectURL(previewPdfUrl);
+    setPreviewPdfUrl(null);
+  };
+
   const handleOpenPreview = async () => {
     if (!id) return;
     setFeedback(null);
+    setLoadingPreview(true);
     try {
       if (content && !readOnly) {
         await apiFetch(`/api/reports/${id}`, {
@@ -193,13 +206,16 @@ export function EditReportPage() {
           body: JSON.stringify({ contenido_json_editado: content }),
         });
       }
-      const res = await apiFetch<{ html: string }>(`/api/reports/${id}/preview-html`);
-      setPreviewHtml(res.html);
+      const blob = await apiFetchBlob(`/api/reports/${id}/preview-pdf`);
+      if (previewPdfUrl) URL.revokeObjectURL(previewPdfUrl);
+      setPreviewPdfUrl(URL.createObjectURL(blob));
     } catch (err) {
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'No se pudo cargar la vista previa.',
       });
+    } finally {
+      setLoadingPreview(false);
     }
   };
 
@@ -305,10 +321,12 @@ export function EditReportPage() {
             )}
             <button
               type="button"
+              disabled={loadingPreview}
               onClick={handleOpenPreview}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 disabled:opacity-60"
             >
-              <Eye className="w-4 h-4" /> Vista previa PDF
+              <Eye className="w-4 h-4" />
+              {loadingPreview ? 'Generando vista previa...' : 'Vista previa PDF'}
             </button>
           </div>
         </div>
@@ -723,8 +741,8 @@ export function EditReportPage() {
         </div>
       )}
 
-      {previewHtml && (
-        <PdfPreviewModal html={previewHtml} onClose={() => setPreviewHtml(null)} />
+      {previewPdfUrl && (
+        <PdfPreviewModal pdfUrl={previewPdfUrl} onClose={handleClosePreview} />
       )}
     </AppShell>
   );

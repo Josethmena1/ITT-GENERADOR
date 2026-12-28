@@ -56,3 +56,35 @@ export async function apiFetch<T>(
 
   return payload as T;
 }
+
+export async function apiFetchBlob(
+  path: string,
+  options: RequestInit = {}
+): Promise<Blob> {
+  const token = await getAccessToken();
+  const headers = new Headers(options.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      ...options,
+      headers,
+    });
+  } catch {
+    throw new ApiError(
+      'No pudimos comunicarnos con el servidor. Verifica tu conexión e intenta de nuevo.',
+      0
+    );
+  }
+
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new ApiError(
+      payload?.error || 'Ocurrió un problema al generar el archivo.',
+      response.status
+    );
+  }
+
+  return response.blob();
+}

@@ -64,9 +64,7 @@ const updateReportSchema = z.object({
 async function loadBrandConfig(): Promise<BrandConfig> {
   const { data } = await supabaseAdmin
     .from('configuracion')
-    .select(
-      'nombre_empresa, color_primario, color_secundario, fuente, logo_storage_path, pie_direccion, pie_telefono, pie_correo, pie_web, plantilla_html_custom'
-    )
+    .select('*')
     .eq('id', 1)
     .single();
 
@@ -82,6 +80,13 @@ async function loadBrandConfig(): Promise<BrandConfig> {
       pie_correo: 'info@ittingenieria.com / licitaciones@ittingenieria.com',
       pie_web: 'www.ittingenieria.com',
       plantilla_html_custom: null,
+      membrete_pdf_storage_path: null,
+      membrete_pdf_filename: null,
+      membrete_margen_top: 110,
+      membrete_margen_bottom: 95,
+      membrete_margen_left: 48,
+      membrete_margen_right: 48,
+      membrete_mostrar_paginacion: true,
     }
   );
 }
@@ -591,6 +596,46 @@ reportsRouter.get('/:id/preview-html', async (req, res) => {
   }
 });
 
+// Vista previa PDF real (con membrete PDF adjunto si está configurado)
+reportsRouter.get('/:id/preview-pdf', async (req, res) => {
+  try {
+    const authz = await getAuthorizedReport(String(req.params.id), req.user!);
+    if ('errorStatus' in authz) {
+      res.status(authz.errorStatus!).json({ error: authz.errorMsg });
+      return;
+    }
+
+    const reportRow = authz.report;
+    const parsedContent = GeneratedReportSchema.safeParse(reportRow.contenido_json_editado);
+    if (!parsedContent.success) {
+      res.status(400).json({
+        error: 'Primero genera o completa el contenido del informe para ver la vista previa.',
+      });
+      return;
+    }
+
+    const brand = await loadBrandConfig();
+    const photos = await buildPhotoItemsForRender(reportRow.id, parsedContent.data.fotos);
+    const pdfBuffer = await generateReportPdfBuffer({
+      report: parsedContent.data,
+      photos,
+      brand,
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="vista-previa.pdf"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(pdfBuffer);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : 'No se pudo generar la vista previa PDF del informe.',
+    });
+  }
+});
+
 // Finalizar informe y generar nueva versión PDF
 reportsRouter.post('/:id/finalize', requireRole('tecnico', 'admin'), async (req, res) => {
   try {
@@ -674,9 +719,12 @@ reportsRouter.post('/:id/finalize', requireRole('tecnico', 'admin'), async (req,
       version: versionRow,
       download_url: downloadUrl,
     });
-  } catch {
+  } catch (err) {
     res.status(500).json({
-      error: 'Ocurrió un problema al generar el PDF del informe. Intenta nuevamente.',
+      error:
+        err instanceof Error && /membrete PDF/i.test(err.message)
+          ? err.message
+          : 'Ocurrió un problema al generar el PDF del informe. Intenta nuevamente.',
     });
   }
 });

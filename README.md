@@ -28,6 +28,7 @@ Aplicación web para **ITT INGENIERÍA** que automatiza la elaboración de infor
    - `supabase/migrations/002_rls_and_storage.sql`
    - `supabase/migrations/003_grants_permissions.sql`
    - `supabase/migrations/004_username_login.sql` (permite iniciar sesión con correo o usuario)
+   - `supabase/migrations/005_membrete_pdf.sql` (permite adjuntar un membrete corporativo en PDF)
 3. **Desactivar el registro abierto (muy importante):**
    - En el panel de Supabase ve a **Authentication → Sign In / Providers** (o **Settings → Auth**).
    - Desactiva **Allow new users to sign up** (registro público apagado).

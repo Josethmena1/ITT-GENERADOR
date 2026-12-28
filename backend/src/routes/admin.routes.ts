@@ -7,7 +7,13 @@ import { requireAuth } from '../middleware/auth.js';
 import { requireRole } from '../middleware/requireRole.js';
 import { DEFAULT_GEMINI_SYSTEM_PROMPT } from '../schemas/report.schema.js';
 import { logActivity } from '../services/audit.service.js';
-import { BUCKETS, getSignedUrl, uploadPrivateFile } from '../services/storage.service.js';
+import { inspectLetterheadPdf } from '../services/pdf.service.js';
+import {
+  BUCKETS,
+  getSignedUrl,
+  removePrivateFile,
+  uploadPrivateFile,
+} from '../services/storage.service.js';
 
 export const adminRouter = Router();
 adminRouter.use(requireAuth, requireRole('admin'));
@@ -23,6 +29,61 @@ const logoUpload = multer({
     cb(null, true);
   },
 });
+
+const letterheadPdfUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype !== 'application/pdf') {
+      cb(new Error('El membrete debe ser un archivo PDF (.pdf).'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+async function buildConfigResponse(data: Record<string, unknown>) {
+  let logoUrl = '/assets/logo.png';
+  const logoPath = typeof data.logo_storage_path === 'string' ? data.logo_storage_path : null;
+  if (logoPath) {
+    try {
+      logoUrl = await getSignedUrl(BUCKETS.BRAND, logoPath, 3600);
+    } catch {
+      logoUrl = '/assets/logo.png';
+    }
+  }
+
+  let membretePdfUrl: string | null = null;
+  const pdfPath =
+    typeof data.membrete_pdf_storage_path === 'string'
+      ? data.membrete_pdf_storage_path
+      : null;
+  if (pdfPath) {
+    try {
+      membretePdfUrl = await getSignedUrl(BUCKETS.BRAND, pdfPath, 3600);
+    } catch {
+      membretePdfUrl = null;
+    }
+  }
+
+  return {
+    ...data,
+    logo_url: logoUrl,
+    membrete_pdf_url: membretePdfUrl,
+    membrete_margen_top:
+      typeof data.membrete_margen_top === 'number' ? data.membrete_margen_top : 110,
+    membrete_margen_bottom:
+      typeof data.membrete_margen_bottom === 'number' ? data.membrete_margen_bottom : 95,
+    membrete_margen_left:
+      typeof data.membrete_margen_left === 'number' ? data.membrete_margen_left : 48,
+    membrete_margen_right:
+      typeof data.membrete_margen_right === 'number' ? data.membrete_margen_right : 48,
+    membrete_mostrar_paginacion:
+      typeof data.membrete_mostrar_paginacion === 'boolean'
+        ? data.membrete_mostrar_paginacion
+        : true,
+  };
+}
 
 const usernameSchema = z
   .string()
@@ -251,17 +312,10 @@ adminRouter.get('/config', async (_req, res) => {
       .single();
     if (error || !data) throw error;
 
-    let logoUrl = '/assets/logo.png';
-    if (data.logo_storage_path) {
-      try {
-        logoUrl = await getSignedUrl(BUCKETS.BRAND, data.logo_storage_path, 3600);
-      } catch {
-        logoUrl = '/assets/logo.png';
-      }
-    }
+    const config = await buildConfigResponse(data);
 
     res.json({
-      config: { ...data, logo_url: logoUrl },
+      config,
       defaultPrompt: DEFAULT_GEMINI_SYSTEM_PROMPT,
     });
   } catch {
@@ -283,6 +337,11 @@ adminRouter.patch('/config', async (req, res) => {
         pie_web: z.string().trim().min(1).optional(),
         plantilla_html_custom: z.string().nullable().optional(),
         gemini_system_prompt: z.string().trim().min(20).optional(),
+        membrete_margen_top: z.number().int().min(0).max(400).optional(),
+        membrete_margen_bottom: z.number().int().min(0).max(400).optional(),
+        membrete_margen_left: z.number().int().min(0).max(400).optional(),
+        membrete_margen_right: z.number().int().min(0).max(400).optional(),
+        membrete_mostrar_paginacion: z.boolean().optional(),
       })
       .parse(req.body);
 
@@ -301,7 +360,8 @@ adminRouter.patch('/config', async (req, res) => {
       detalle: { campos: Object.keys(body) },
     });
 
-    res.json({ config: data });
+    const config = await buildConfigResponse(data);
+    res.json({ config });
   } catch (err) {
     if (err instanceof z.ZodError) {
       res.status(400).json({ error: err.issues[0]?.message || 'Revisa los valores de configuración.' });
@@ -379,19 +439,159 @@ adminRouter.post(
 
       if (error || !data) throw error;
 
-      const logoUrl = await getSignedUrl(BUCKETS.BRAND, storagePath, 3600);
+      const config = await buildConfigResponse(data);
       await logActivity({
         usuarioId: req.user!.id,
         accion: 'admin_config',
         detalle: { logo_actualizado: true },
       });
 
-      res.json({ config: { ...data, logo_url: logoUrl } });
+      res.json({ config });
     } catch {
       res.status(500).json({ error: 'No se pudo subir el nuevo logo.' });
     }
   }
 );
+
+adminRouter.post(
+  '/config/letterhead-pdf',
+  (req, res, next) => {
+    letterheadPdfUpload.single('pdf')(req, res, (err) => {
+      if (err) {
+        res.status(400).json({
+          error:
+            err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+              ? 'El archivo PDF supera el límite permitido de 15 MB.'
+              : err.message || 'Archivo PDF inválido.',
+        });
+        return;
+      }
+      next();
+    });
+  },
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'Selecciona un archivo PDF para el membrete.' });
+        return;
+      }
+
+      const magic = req.file.buffer.subarray(0, 5).toString('ascii');
+      if (magic !== '%PDF-') {
+        res.status(400).json({ error: 'El archivo seleccionado no es un PDF válido.' });
+        return;
+      }
+
+      let pdfInfo;
+      try {
+        pdfInfo = await inspectLetterheadPdf(req.file.buffer);
+      } catch {
+        res.status(400).json({
+          error: 'No se pudo leer el PDF. Asegúrate de que no esté dañado ni protegido con contraseña.',
+        });
+        return;
+      }
+
+      const storagePath = 'letterhead/membrete.pdf';
+      await uploadPrivateFile({
+        bucket: BUCKETS.BRAND,
+        path: storagePath,
+        buffer: req.file.buffer,
+        contentType: 'application/pdf',
+        upsert: true,
+      });
+
+      const originalName = req.file.originalname.trim().slice(0, 120) || 'membrete.pdf';
+      const { data, error } = await supabaseAdmin
+        .from('configuracion')
+        .update({
+          membrete_pdf_storage_path: storagePath,
+          membrete_pdf_filename: originalName,
+          updated_by: req.user!.id,
+        })
+        .eq('id', 1)
+        .select('*')
+        .single();
+
+      if (error || !data) {
+        const msg =
+          error && /membrete_pdf_storage_path/i.test(error.message || '')
+            ? 'Falta ejecutar la migración supabase/migrations/005_membrete_pdf.sql en Supabase.'
+            : 'No se pudo guardar la referencia del membrete PDF.';
+        res.status(500).json({ error: msg });
+        return;
+      }
+
+      await logActivity({
+        usuarioId: req.user!.id,
+        accion: 'admin_config',
+        detalle: {
+          membrete_pdf_actualizado: true,
+          filename: originalName,
+          page_count: pdfInfo.pageCount,
+          format: pdfInfo.formatLabel,
+        },
+      });
+
+      const config = await buildConfigResponse(data);
+      res.json({
+        config,
+        pdf_info: {
+          page_count: pdfInfo.pageCount,
+          format_label: pdfInfo.formatLabel,
+        },
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error && /mime|not allowed|application\/pdf/i.test(err.message)
+          ? 'El bucket brand-assets aún no permite PDF. Ejecuta supabase/migrations/005_membrete_pdf.sql en Supabase.'
+          : err instanceof Error
+            ? err.message
+            : 'No se pudo subir el membrete PDF.';
+      res.status(500).json({ error: msg });
+    }
+  }
+);
+
+adminRouter.delete('/config/letterhead-pdf', async (req, res) => {
+  try {
+    const { data: current } = await supabaseAdmin
+      .from('configuracion')
+      .select('membrete_pdf_storage_path')
+      .eq('id', 1)
+      .single();
+
+    if (current?.membrete_pdf_storage_path) {
+      await removePrivateFile(BUCKETS.BRAND, current.membrete_pdf_storage_path).catch(
+        () => {}
+      );
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from('configuracion')
+      .update({
+        membrete_pdf_storage_path: null,
+        membrete_pdf_filename: null,
+        updated_by: req.user!.id,
+      })
+      .eq('id', 1)
+      .select('*')
+      .single();
+
+    if (error || !data) throw error;
+
+    await logActivity({
+      usuarioId: req.user!.id,
+      accion: 'admin_config',
+      detalle: { membrete_pdf_eliminado: true },
+    });
+
+    const config = await buildConfigResponse(data);
+    res.json({ config });
+  } catch {
+    res.status(500).json({ error: 'No se pudo quitar el membrete PDF.' });
+  }
+});
 
 // --- REGISTRO DE ACTIVIDAD ---
 adminRouter.get('/activity', async (_req, res) => {

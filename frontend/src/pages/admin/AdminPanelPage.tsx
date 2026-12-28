@@ -2,10 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Building2,
+  ExternalLink,
   FileImage,
+  FileText,
   Palette,
   RotateCcw,
   Sparkles,
+  Trash2,
+  Upload,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -27,6 +31,14 @@ interface AdminConfig {
   pie_correo: string;
   pie_web: string;
   gemini_system_prompt: string;
+  membrete_pdf_storage_path?: string | null;
+  membrete_pdf_filename?: string | null;
+  membrete_pdf_url?: string | null;
+  membrete_margen_top: number;
+  membrete_margen_bottom: number;
+  membrete_margen_left: number;
+  membrete_margen_right: number;
+  membrete_mostrar_paginacion: boolean;
 }
 
 interface ActivityLogItem {
@@ -65,6 +77,10 @@ export function AdminPanelPage() {
   // Config
   const [config, setConfig] = useState<AdminConfig | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [pdfMeta, setPdfMeta] = useState<{ page_count: number; format_label: string } | null>(
+    null
+  );
 
   // Actividad
   const [activity, setActivity] = useState<ActivityLogItem[]>([]);
@@ -198,6 +214,11 @@ export function AdminPanelPage() {
           pie_correo: config.pie_correo,
           pie_web: config.pie_web,
           gemini_system_prompt: config.gemini_system_prompt,
+          membrete_margen_top: config.membrete_margen_top,
+          membrete_margen_bottom: config.membrete_margen_bottom,
+          membrete_margen_left: config.membrete_margen_left,
+          membrete_margen_right: config.membrete_margen_right,
+          membrete_mostrar_paginacion: config.membrete_mostrar_paginacion,
         }),
       });
       await refreshProfile();
@@ -230,6 +251,64 @@ export function AdminPanelPage() {
         type: 'error',
         text: err instanceof Error ? err.message : 'No se pudo subir el logo.',
       });
+    }
+  };
+
+  const handleUploadLetterheadPdf = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingPdf(true);
+    setFeedback(null);
+    const formData = new FormData();
+    formData.append('pdf', file);
+    try {
+      const res = await apiFetch<{
+        config: AdminConfig;
+        pdf_info?: { page_count: number; format_label: string };
+      }>('/api/admin/config/letterhead-pdf', {
+        method: 'POST',
+        body: formData,
+        isFormData: true,
+      });
+      setConfig(res.config);
+      setPdfMeta(res.pdf_info || null);
+      setFeedback({
+        type: 'success',
+        text: res.pdf_info
+          ? `Membrete PDF cargado (${res.pdf_info.page_count} ${
+              res.pdf_info.page_count === 1 ? 'página' : 'páginas'
+            } · ${res.pdf_info.format_label}). Gemini redactará los informes sobre este membrete.`
+          : 'Membrete PDF cargado correctamente.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo subir el membrete PDF.',
+      });
+    } finally {
+      setUploadingPdf(false);
+    }
+  };
+
+  const handleDeleteLetterheadPdf = async () => {
+    setUploadingPdf(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch<{ config: AdminConfig }>('/api/admin/config/letterhead-pdf', {
+        method: 'DELETE',
+      });
+      setConfig(res.config);
+      setPdfMeta(null);
+      setFeedback({
+        type: 'info',
+        text: 'Membrete PDF eliminado. Los informes volverán a usar el membrete automático con logo y colores.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'No se pudo quitar el membrete PDF.',
+      });
+    } finally {
+      setUploadingPdf(false);
     }
   };
 
@@ -482,30 +561,209 @@ export function AdminPanelPage() {
             {tab === 'membrete' && config && (
               <form
                 onSubmit={handleSaveConfig}
-                className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5"
+                className="bg-white border border-slate-200 rounded-2xl p-6 space-y-6"
               >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
-                  <div className="flex items-center gap-4">
-                    <img
-                      src={config.logo_url || '/assets/logo.png'}
-                      alt="Logo actual"
-                      className="h-12 w-auto object-contain border border-slate-200 rounded-lg p-1 bg-white"
-                    />
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">Logo del membrete</p>
-                      <p className="text-xs text-slate-500">PNG, JPG o WEBP (máx. 5 MB)</p>
+                {/* Membrete en PDF (plantilla oficial) */}
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <FileText className="w-5 h-5 text-[#1E3A5F]" />
+                        <h2 className="text-base font-bold text-slate-900">
+                          Membrete en PDF (plantilla oficial)
+                        </h2>
+                        {config.membrete_pdf_url ? (
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
+                            Activo
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-200 text-slate-600">
+                            Sin adjuntar
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                        Adjunta tu hoja membretada en PDF. Gemini redactará el informe y el sistema
+                        colocará el texto y las fotografías directamente sobre este membrete al
+                        previsualizar y generar el PDF final.
+                      </p>
+                      {config.membrete_pdf_filename && (
+                        <p className="text-xs text-slate-500 pt-1">
+                          Archivo actual:{' '}
+                          <strong className="text-slate-800">{config.membrete_pdf_filename}</strong>
+                          {pdfMeta
+                            ? ` · ${pdfMeta.page_count} ${
+                                pdfMeta.page_count === 1 ? 'página' : 'páginas'
+                              } (${pdfMeta.format_label})`
+                            : ''}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <label
+                        className={`cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
+                          uploadingPdf
+                            ? 'bg-slate-300 text-slate-600 pointer-events-none'
+                            : 'bg-[#1E3A5F] text-white hover:bg-[#162d4a]'
+                        }`}
+                      >
+                        <Upload className="w-4 h-4" />
+                        {uploadingPdf
+                          ? 'Procesando...'
+                          : config.membrete_pdf_url
+                            ? 'Reemplazar PDF'
+                            : 'Adjuntar membrete PDF'}
+                        <input
+                          type="file"
+                          accept="application/pdf,.pdf"
+                          className="hidden"
+                          disabled={uploadingPdf}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            handleUploadLetterheadPdf(file);
+                          }}
+                        />
+                      </label>
+
+                      {config.membrete_pdf_url && (
+                        <>
+                          <a
+                            href={config.membrete_pdf_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <ExternalLink className="w-4 h-4" /> Ver PDF
+                          </a>
+                          <button
+                            type="button"
+                            disabled={uploadingPdf}
+                            onClick={handleDeleteLetterheadPdf}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-sm font-medium text-rose-700 hover:bg-rose-100"
+                          >
+                            <Trash2 className="w-4 h-4" /> Quitar
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
-                  <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50">
-                    <FileImage className="w-4 h-4" /> Cambiar logo
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      className="hidden"
-                      onChange={(e) => handleUploadLogo(e.target.files?.[0])}
-                    />
-                  </label>
+
+                  {config.membrete_pdf_url && (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
+                      <div className="space-y-3">
+                        <p className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+                          Área de redacción (márgenes en px)
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          Ajusta los márgenes para que el texto de Gemini no pise el encabezado ni
+                          el pie de página de tu membrete. Guarda los cambios con el botón inferior.
+                        </p>
+                        <div className="grid grid-cols-2 gap-3">
+                          {(
+                            [
+                              ['membrete_margen_top', 'Superior'],
+                              ['membrete_margen_bottom', 'Inferior'],
+                              ['membrete_margen_left', 'Izquierdo'],
+                              ['membrete_margen_right', 'Derecho'],
+                            ] as const
+                          ).map(([field, label]) => (
+                            <div key={field}>
+                              <label className="block text-xs font-medium text-slate-600 mb-1">
+                                {label}
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                max={400}
+                                value={config[field]}
+                                onChange={(e) =>
+                                  setConfig({
+                                    ...config,
+                                    [field]: Math.max(
+                                      0,
+                                      Math.min(400, Number(e.target.value) || 0)
+                                    ),
+                                  })
+                                }
+                                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                        <label className="inline-flex items-center gap-2 text-xs text-slate-700 pt-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={config.membrete_mostrar_paginacion}
+                            onChange={(e) =>
+                              setConfig({
+                                ...config,
+                                membrete_mostrar_paginacion: e.target.checked,
+                              })
+                            }
+                            className="rounded border-slate-300 text-[#1E3A5F]"
+                          />
+                          Mostrar numeración de páginas (Página X de Y)
+                        </label>
+                        <p className="text-[11px] text-slate-500 leading-relaxed">
+                          Si tu PDF tiene 1 página se usará en todas las hojas. Si tiene 2 páginas,
+                          la primera se usará como portada/hoja 1 y la segunda para la continuación.
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <p className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+                          Vista previa del membrete
+                        </p>
+                        <iframe
+                          title="Vista previa del membrete PDF"
+                          src={config.membrete_pdf_url}
+                          className="w-full h-72 rounded-xl border border-slate-300 bg-white"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {!config.membrete_pdf_url && (
+                    <p className="text-[11px] text-slate-500">
+                      Formatos aceptados: PDF (.pdf) sin contraseña, máx. 15 MB. Si tiene 2 páginas,
+                      la página 1 se usa en la primera hoja y la página 2 en las páginas siguientes.
+                    </p>
+                  )}
                 </div>
+
+                {/* Logo y estilos de respaldo */}
+                <div className="space-y-5">
+                  <div className="border-b border-slate-100 pb-4 space-y-3">
+                    <p className="text-xs text-slate-500">
+                      {config.membrete_pdf_url
+                        ? 'Los colores y la tipografía también se usan en los títulos que Gemini coloca sobre tu membrete PDF. El logo y los datos de pie de página actúan como respaldo si quitas el PDF.'
+                        : 'Configuración del membrete automático (logo, colores, tipografía y pie de página).'}
+                    </p>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="flex items-center gap-4">
+                        <img
+                          src={config.logo_url || '/assets/logo.png'}
+                          alt="Logo actual"
+                          className="h-12 w-auto object-contain border border-slate-200 rounded-lg p-1 bg-white"
+                        />
+                        <div>
+                          <p className="text-sm font-semibold text-slate-900">Logo del membrete</p>
+                          <p className="text-xs text-slate-500">PNG, JPG o WEBP (máx. 5 MB)</p>
+                        </div>
+                      </div>
+                      <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50">
+                        <FileImage className="w-4 h-4" /> Cambiar logo
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(e) => handleUploadLogo(e.target.files?.[0])}
+                        />
+                      </label>
+                    </div>
+                  </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
@@ -627,6 +885,7 @@ export function AdminPanelPage() {
                       onChange={(e) => setConfig({ ...config, pie_web: e.target.value })}
                       className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                     />
+                  </div>
                   </div>
                 </div>
 

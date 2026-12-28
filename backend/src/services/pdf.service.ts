@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { chromium } from 'playwright';
 import type { GeneratedReport } from '../schemas/report.schema.js';
 import { BUCKETS, downloadPrivateFile } from './storage.service.js';
@@ -22,6 +23,13 @@ export interface BrandConfig {
   pie_correo: string;
   pie_web: string;
   plantilla_html_custom?: string | null;
+  membrete_pdf_storage_path?: string | null;
+  membrete_pdf_filename?: string | null;
+  membrete_margen_top?: number | null;
+  membrete_margen_bottom?: number | null;
+  membrete_margen_left?: number | null;
+  membrete_margen_right?: number | null;
+  membrete_mostrar_paginacion?: boolean | null;
 }
 
 export interface PdfPhotoItem {
@@ -84,8 +92,16 @@ export function buildReportBodyHtml(params: {
   brand: BrandConfig;
   logoDataUri: string;
   includeInlineHeaderFooter?: boolean;
+  transparentBackground?: boolean;
 }): string {
-  const { report, photos, brand, logoDataUri, includeInlineHeaderFooter } = params;
+  const {
+    report,
+    photos,
+    brand,
+    logoDataUri,
+    includeInlineHeaderFooter,
+    transparentBackground,
+  } = params;
   const primary = brand.color_primario || '#1E3A5F';
   const secondary = brand.color_secundario || '#475569';
   const font = brand.fuente || 'Inter';
@@ -156,6 +172,9 @@ export function buildReportBodyHtml(params: {
   <meta charset="UTF-8" />
   <style>
     * { box-sizing: border-box; }
+    html {
+      background: ${transparentBackground ? 'transparent' : '#FFFFFF'};
+    }
     body {
       margin: 0;
       padding: ${includeInlineHeaderFooter ? '24px 32px' : '0'};
@@ -163,7 +182,7 @@ export function buildReportBodyHtml(params: {
       color: #1E293B;
       font-size: 10.5pt;
       line-height: 1.55;
-      background: #FFFFFF;
+      background: ${transparentBackground ? 'transparent' : '#FFFFFF'};
     }
     .preview-header {
       display: flex;
@@ -204,7 +223,7 @@ export function buildReportBodyHtml(params: {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 10px 18px;
-      background: #F8FAFC;
+      background: ${transparentBackground ? 'rgba(248, 250, 252, 0.88)' : '#F8FAFC'};
       border: 1px solid #E2E8F0;
       border-radius: 6px;
       padding: 12px 16px;
@@ -267,7 +286,7 @@ export function buildReportBodyHtml(params: {
       border: 1px solid #E2E8F0;
       border-radius: 6px;
       padding: 8px;
-      background: #FFFFFF;
+      background: ${transparentBackground ? 'rgba(255, 255, 255, 0.92)' : '#FFFFFF'};
       break-inside: avoid;
       page-break-inside: avoid;
     }
@@ -369,22 +388,153 @@ export function buildReportBodyHtml(params: {
 </html>`;
 }
 
+export async function inspectLetterheadPdf(buffer: Buffer): Promise<{
+  pageCount: number;
+  widthPt: number;
+  heightPt: number;
+  formatLabel: string;
+}> {
+  const doc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+  const pageCount = doc.getPageCount();
+  if (pageCount === 0) {
+    throw new Error('El PDF no contiene páginas.');
+  }
+  const { width, height } = doc.getPage(0).getSize();
+  const isLetter = Math.abs(width - 612) < 8 && Math.abs(height - 792) < 8;
+  const isA4 = Math.abs(width - 595.28) < 8 && Math.abs(height - 841.89) < 8;
+  const isLegal = Math.abs(width - 612) < 8 && Math.abs(height - 1008) < 8;
+  const formatLabel = isLetter
+    ? 'Carta'
+    : isA4
+      ? 'A4'
+      : isLegal
+        ? 'Oficio'
+        : `${Math.round((width * 25.4) / 72)}×${Math.round((height * 25.4) / 72)} mm`;
+
+  return { pageCount, widthPt: width, heightPt: height, formatLabel };
+}
+
+function clampMargin(value: number | null | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(400, Math.round(value)));
+}
+
+async function mergeWithLetterheadPdf(params: {
+  letterheadBytes: Buffer;
+  contentBytes: Buffer;
+  showPagination: boolean;
+  marginBottomPx: number;
+  marginRightPx: number;
+}): Promise<Buffer> {
+  const letterheadDoc = await PDFDocument.load(params.letterheadBytes, {
+    ignoreEncryption: true,
+  });
+  const contentDoc = await PDFDocument.load(params.contentBytes);
+  const letterheadPageCount = letterheadDoc.getPageCount();
+  if (letterheadPageCount === 0) {
+    throw new Error('El PDF del membrete no contiene páginas.');
+  }
+
+  const outputDoc = await PDFDocument.create();
+  const font = params.showPagination
+    ? await outputDoc.embedFont(StandardFonts.Helvetica)
+    : null;
+  const firstLetterheadIndices = letterheadPageCount > 1 ? [0, 1] : [0];
+  const embeddedLetterheads = await outputDoc.embedPdf(
+    letterheadDoc,
+    firstLetterheadIndices
+  );
+  const embeddedContentPages = await outputDoc.embedPages(contentDoc.getPages());
+  const totalPages = embeddedContentPages.length;
+  const marginBottomPt = params.marginBottomPx * 0.75;
+  const marginRightPt = params.marginRightPx * 0.75;
+
+  for (let i = 0; i < totalPages; i++) {
+    const bgIndex = i === 0 || embeddedLetterheads.length === 1 ? 0 : 1;
+    const bgPage = embeddedLetterheads[bgIndex];
+    const contentPage = embeddedContentPages[i];
+    const targetWidth = bgPage.width;
+    const targetHeight = bgPage.height;
+
+    const outPage = outputDoc.addPage([targetWidth, targetHeight]);
+    outPage.drawPage(bgPage, {
+      x: 0,
+      y: 0,
+      width: targetWidth,
+      height: targetHeight,
+    });
+    outPage.drawPage(contentPage, {
+      x: 0,
+      y: 0,
+      width: targetWidth,
+      height: targetHeight,
+    });
+
+    if (font && params.showPagination) {
+      const label = `Página ${i + 1} de ${totalPages}`;
+      const fontSize = 8;
+      const textWidth = font.widthOfTextAtSize(label, fontSize);
+      const x = Math.max(12, targetWidth - marginRightPt - textWidth);
+      const y = Math.max(10, marginBottomPt - 14);
+      outPage.drawText(label, {
+        x,
+        y,
+        size: fontSize,
+        font,
+        color: rgb(0.39, 0.45, 0.55),
+      });
+    }
+  }
+
+  const mergedBytes = await outputDoc.save();
+  return Buffer.from(mergedBytes);
+}
+
 export async function generateReportPdfBuffer(params: {
   report: GeneratedReport;
   photos: PdfPhotoItem[];
   brand: BrandConfig;
 }): Promise<Buffer> {
-  const logoDataUri = await resolveLogoDataUri(params.brand.logo_storage_path);
+  const usePdfLetterhead = Boolean(params.brand.membrete_pdf_storage_path);
+  let letterheadBytes: Buffer | null = null;
+  let letterheadWidthPt = 612;
+  let letterheadHeightPt = 792;
+
+  if (usePdfLetterhead && params.brand.membrete_pdf_storage_path) {
+    try {
+      letterheadBytes = await downloadPrivateFile(
+        BUCKETS.BRAND,
+        params.brand.membrete_pdf_storage_path
+      );
+      const info = await inspectLetterheadPdf(letterheadBytes);
+      letterheadWidthPt = info.widthPt;
+      letterheadHeightPt = info.heightPt;
+    } catch {
+      throw new Error(
+        'No se pudo cargar o leer el membrete PDF configurado. Revisa el archivo en Administración → Membrete y PDF.'
+      );
+    }
+  }
+
+  const logoDataUri = usePdfLetterhead
+    ? ''
+    : await resolveLogoDataUri(params.brand.logo_storage_path);
+
   const html = buildReportBodyHtml({
     report: params.report,
     photos: params.photos,
     brand: params.brand,
     logoDataUri,
     includeInlineHeaderFooter: false,
+    transparentBackground: usePdfLetterhead,
   });
 
   const primary = params.brand.color_primario || '#1E3A5F';
-  const headerTemplate = `
+  const showPagination = params.brand.membrete_mostrar_paginacion !== false;
+
+  const headerTemplate = usePdfLetterhead
+    ? '<div></div>'
+    : `
     <div style="width:100%;padding:0 36px 8px 36px;display:flex;justify-content:space-between;align-items:flex-start;font-family:Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;">
       <div>${buildHeaderBarSvg()}</div>
       <div>
@@ -397,7 +547,20 @@ export async function generateReportPdfBuffer(params: {
     </div>
   `;
 
-  const footerTemplate = `
+  const marginTop = clampMargin(params.brand.membrete_margen_top, 110);
+  const marginBottom = clampMargin(params.brand.membrete_margen_bottom, 95);
+  const marginLeft = clampMargin(params.brand.membrete_margen_left, 48);
+  const marginRight = clampMargin(params.brand.membrete_margen_right, 48);
+
+  const footerTemplate = usePdfLetterhead
+    ? showPagination
+      ? `
+        <div style="width:100%;padding:0 ${marginRight}px 8px ${marginLeft}px;font-family:Arial,sans-serif;font-size:8px;color:#475569;text-align:right;">
+          Página <span class="pageNumber"></span> de <span class="totalPages"></span>
+        </div>
+      `
+      : '<div></div>'
+    : `
     <div style="width:100%;padding:6px 36px 0 36px;font-family:Arial,sans-serif;font-size:8px;color:${escapeHtml(primary)};text-align:center;border-top:1px solid #E2E8F0;-webkit-print-color-adjust:exact;print-color-adjust:exact;">
       <div style="margin-bottom:3px;-webkit-print-color-adjust:exact;print-color-adjust:exact;">
         <span style="display:inline-block;width:6px;height:6px;background:#38B28B;margin:0 4px;-webkit-print-color-adjust:exact;"></span>
@@ -417,26 +580,54 @@ export async function generateReportPdfBuffer(params: {
     args: ['--no-sandbox', '--disable-setuid-sandbox'],
   });
 
+  let contentPdfBuffer: Buffer;
   try {
     const page = await browser.newPage();
     await page.setContent(html, { waitUntil: 'networkidle' });
-    const pdfUint8 = await page.pdf({
-      format: 'Letter',
-      printBackground: true,
-      displayHeaderFooter: true,
-      headerTemplate,
-      footerTemplate,
-      margin: {
-        top: '100px',
-        bottom: '88px',
-        left: '42px',
-        right: '42px',
-      },
-    });
-    return Buffer.from(pdfUint8);
+    const pdfUint8 = await page.pdf(
+      usePdfLetterhead
+        ? {
+            width: `${(letterheadWidthPt / 72).toFixed(4)}in`,
+            height: `${(letterheadHeightPt / 72).toFixed(4)}in`,
+            printBackground: true,
+            displayHeaderFooter: false,
+            margin: {
+              top: `${marginTop}px`,
+              bottom: `${marginBottom}px`,
+              left: `${marginLeft}px`,
+              right: `${marginRight}px`,
+            },
+          }
+        : {
+            format: 'Letter',
+            printBackground: true,
+            displayHeaderFooter: true,
+            headerTemplate,
+            footerTemplate,
+            margin: {
+              top: '100px',
+              bottom: '88px',
+              left: '42px',
+              right: '42px',
+            },
+          }
+    );
+    contentPdfBuffer = Buffer.from(pdfUint8);
   } finally {
     await browser.close();
   }
+
+  if (usePdfLetterhead && letterheadBytes) {
+    return mergeWithLetterheadPdf({
+      letterheadBytes,
+      contentBytes: contentPdfBuffer,
+      showPagination,
+      marginBottomPx: marginBottom,
+      marginRightPx: marginRight,
+    });
+  }
+
+  return contentPdfBuffer;
 }
 
 export async function generateReportPreviewHtml(params: {
