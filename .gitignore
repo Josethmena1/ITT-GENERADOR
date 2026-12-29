@@ -26,3 +26,4 @@ Thumbs.db
 tmp/
 playwright-report/
 test-results/
+.vercel/

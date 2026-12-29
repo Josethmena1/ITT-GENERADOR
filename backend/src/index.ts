@@ -13,11 +13,20 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(helmet());
 app.use(
-  cors({
-    origin: env.FRONTEND_URL,
-    credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+  cors((req, callback) => {
+    const origin = req.headers.origin;
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    const hostStr = Array.isArray(host) ? host[0] : host;
+    const isSameOrigin =
+      Boolean(origin && hostStr) &&
+      (origin === `https://${hostStr}` || origin === `http://${hostStr}`);
+    const allowed = !origin || origin === env.FRONTEND_URL || isSameOrigin;
+    callback(null, {
+      origin: allowed,
+      credentials: true,
+      methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+    });
   })
 );
 app.use(express.json({ limit: '2mb' }));

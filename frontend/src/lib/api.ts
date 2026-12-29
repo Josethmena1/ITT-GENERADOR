@@ -1,6 +1,11 @@
 import { supabase } from './supabase';
 
-const API_URL = (import.meta.env.VITE_API_URL as string | undefined) || 'http://localhost:3001';
+const RAW_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
+const API_URL = RAW_API_URL
+  ? RAW_API_URL.replace(/\/+$/, '')
+  : import.meta.env.DEV
+    ? 'http://localhost:3001'
+    : '';
 
 export class ApiError extends Error {
   status: number;
