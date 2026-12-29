@@ -2,9 +2,8 @@ import React, { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { FeedbackBanner } from '../../components/ui/FeedbackBanner';
 import { useAuth } from '../../context/AuthContext';
+import { API_URL } from '../../lib/api';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
-
-const API_URL = (import.meta.env.VITE_API_URL as string | undefined) || 'http://localhost:3001';
 
 export function LoginPage() {
   const { branding, needsMfa, refreshProfile, error: authError } = useAuth();
